@@ -12,9 +12,9 @@
     nh = {
       enable = true;
       clean = {
-        enable = true;
+        enable = false;
         dates = "daily";
-        extraArgs = "--keep 1 --no-gcroots";
+        extraArgs = "--keep 1";
       };
       flake = "/home/lpbigfish/.config/nixos";
     };
@@ -29,7 +29,7 @@
   };
 
   environment.shellAliases = {
-    nhclean = "nh clean all -k 1 --no-gcroots";
+    nhclean = "nh clean all -k 1";
   };
 
   services.timesyncd.enable = lib.mkDefault true;
@@ -71,6 +71,11 @@
       tldr
       jq
       nixos-firewall-tool
+      efibootmgr
+      sbctl
+      sbsigntool
+      tpm2-tools
+      keyutils
       (writeShellScriptBin "nhswitch" ''
         #!/usr/bin/env bash
 

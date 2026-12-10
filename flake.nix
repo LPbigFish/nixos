@@ -40,6 +40,11 @@
     devkit.url = "./modules/devkit";
 
     vicinae.url = "github:vicinaehq/vicinae";
+
+    eac-nix = {
+      url = "github:d1shburn/eac-nix/e2edd51fffec51f2be5f058e770aa7e9e2934ce0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =

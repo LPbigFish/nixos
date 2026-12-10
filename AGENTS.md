@@ -1,208 +1,93 @@
-# Agent guide: LPbigFish NixOS infrastructure
+# Agent guide: NixOS fleet
 
-This file applies to the whole repository. It is a NixOS flake for a small
-fleet, not a conventional application repository. The root flake is the
-source of truth for system configuration, deployment topology, packages, and
-infrastructure wiring.
+## Wiring and sources of truth
 
-## Repository model
+- `flake.nix` validates `infra/`, imports `modules/profiles.nix`, and generates
+  `nixosConfigurations`, deploy-rs nodes, and deploy-rs checks.
+- `modules/profiles.nix` decides which modules actually reach each host.
+  Its shared modules include `modules/default.nix` and `modules/infrastructure/`
+  on servers too. A module file existing or being imported does not imply enablement:
+  Orange Pi's scanner is disabled; Nextcloud is not imported.
+- Module arguments `inputs`, `infra`, and `hostName` come from `mkHost`;
+  `hostName` is the profile key, not necessarily `networking.hostName`.
+- Adding a host requires matching entries in `infra/hosts.nix`,
+  `modules/profiles.nix`, and `hosts/<name>/`. Deploy hosts also require
+  `deploy = true`, `sshHostname`, and `sshUser`.
+- `modules/{sops,nvim,flatpak,grub,devkit}` are local flake inputs.
+  Rust/Python projects under `modules/devkit/` are starter templates, not fleet tests.
 
-The evaluation path is:
+## Verification
 
-1. `flake.nix` imports and validates `infra/`.
-2. `modules/profiles.nix` assembles each named NixOS profile from shared and
-   host-specific modules.
-3. `flake.nix` turns those profiles into `nixosConfigurations` and, for hosts
-   marked `deploy = true`, `deploy.nodes` entries for deploy-rs.
-4. `modules/infrastructure/` consumes the validated registry and generates
-   gateway proxying and backend firewall openings.
-
-`mkHost` passes `inputs`, `infra`, and `hostName` to every host module. It also
-adds weekly `system.autoUpgrade` to non-deployed hosts. Hosts managed by
-deploy-rs deliberately do not auto-upgrade; deploy-rs owns their activation.
-
-Important source-of-truth files:
-
-- `flake.nix`: inputs, outputs, NixOS configurations, deploy-rs nodes, checks.
-- `modules/profiles.nix`: exact module composition for every host profile.
-- `infra/hosts.nix`: host metadata, architecture, VPN addresses, and deploy
-  connection data.
-- `infra/services.nix`: services that participate in gateway exposure and
-  generated firewall rules.
-- `infra/default.nix`: schema validation, duplicate checks, and reserved-port
-  checks for the infrastructure registry.
-- `modules/infrastructure/gateway.nix`: gateway nginx, ACME, TCP/UDP stream
-  forwarding, and public firewall openings.
-- `modules/infrastructure/service-firewall.nix`: backend service ports opened
-  only on `wg0`.
-
-## Hosts and topology
-
-| Profile | Architecture | Role | Management |
-| --- | --- | --- | --- |
-| `main` | `x86_64-linux` | Main desktop, NVIDIA, GNOME, containers | Local rebuild / auto-upgrade |
-| `laptop` | `x86_64-linux` | Intel laptop, GNOME, containers | Local rebuild / auto-upgrade |
-| `wsl` | `x86_64-linux` | NixOS-WSL, Docker with NVIDIA runtime | Local rebuild / auto-upgrade |
-| `minimal` | `x86_64-linux` | Minimal local install profile | Local rebuild / auto-upgrade |
-| `netcup` | `x86_64-linux` | Public VPS gateway | deploy-rs |
-| `orangepi5pro` | `aarch64-linux` | Orange Pi 5 Pro backend/media host | deploy-rs |
-
-The server path is:
-
-```text
-Internet
-  -> netcup public VPS (37.120.168.146, WireGuard 10.100.0.1)
-  -> WireGuard wg0
-  -> orangepi5pro (10.100.0.2, LAN 192.168.18.76)
-```
-
-`netcup` is the only host with `gateway = true`. It terminates public HTTPS
-with nginx/ACME and forwards configured services over WireGuard. `orangepi5pro`
-uses U-Boot/extlinux rather than GRUB or systemd-boot; its SD card carries
-`/boot`. Its Wi-Fi access point is `OrangeBox` on `192.168.50.1/27`, with
-dnsmasq DHCP and NAT through `enP4p65s0`.
-
-The flake supports an optional `sshProxyJump` field for deploy-rs, but it is
-not currently set in `infra/hosts.nix`; the current Orange Pi deploy hostname
-is the LAN address `192.168.18.76`. Treat comments or older README text that
-describe a proxy jump as stale unless the registry is changed too.
-
-## Service exposure
-
-Add a service to `infra/services.nix` only when it should participate in the
-shared gateway/firewall model. Each service has one backend `host` and may
-define:
-
-- `web = { port; domain; proxyExtraConfig ? ...; }`: HTTPS reverse proxy on
-  the gateway to the backend's WireGuard address.
-- `tcp = { port; publicPort; }`: raw TCP stream forwarding on the gateway.
-- `udp = { port; publicPort; proxy ? true; }`: UDP forwarding; `proxy = false`
-  suppresses the gateway stream proxy but still records the public port.
-
-The registry validates host names, keys, ports, duplicate domains/public
-ports, and collisions with gateway ports `22`, `80`, `443`, and `51820`.
-
-The current registry contains one public web service:
-
-- `couchdb` on `orangepi5pro`, backend port `5984`, exposed as
-  `https://obsidian.lpbigfish.xyz` through the `netcup` gateway.
-
-For a web service, the gateway opens `80/443` and the backend opens the service
-port on `wg0`. Do not manually duplicate these generated openings unless the
-service is intentionally outside the registry model. Host-local services can
-still have their own explicit firewall rules.
-
-## Profile composition
-
-Every profile includes the shared modules in `modules/profiles.nix`, notably:
-
-- `modules/infrastructure` for generated network policy.
-- `modules/default.nix` for common tools, Nix settings, `nh`, shell defaults,
-  fonts, and graphics-driver selection.
-- Disko and nix-minecraft inputs where configured.
-
-Host-specific configuration lives under `hosts/<profile>/`. The server profile
-`orangepi5pro` additionally imports the RK3588 board module, SOPS, Tor,
-PostgreSQL, Minecraft, Nextcloud, CouchDB, and the Polymarket Scanner
-module. Importing a module does not mean its service is active: inspect the
-service's own `enable` flag. For example, CouchDB is enabled, while the
-Polymarket Scanner is currently disabled; several other media modules are
-commented out in `modules/profiles.nix`.
-
-Use `system.stateVersion` values as historical compatibility settings. Do not
-change them as part of a routine NixOS or package upgrade.
-
-## Secrets
-
-Secrets under `secrets/` are SOPS-encrypted YAML/JSON/dotenv files. The SOPS
-module is the local flake in `modules/sops/`; it uses the persistent host SSH
-key and exposes the age key at:
-
-```text
-/nix/persist/var/lib/sops-nix/key.txt
-```
-
-The default SOPS file is `secrets/secrets.yaml`; individual modules reference
-additional encrypted files when needed. Never print, decrypt into the repo,
-commit plaintext secrets, or expose private WireGuard/SOPS material in logs.
-Use `sops edit` and `sops updatekeys` for secret changes. The `.sops.yaml`
-contains recipients and is safe to edit only with care because changing them
-can make existing secrets undecryptable for a host.
-
-## Common commands
-
-Run these from the repository root (`/etc/nixos`):
+Run from the repository root. Replace `netcup` with the affected profile:
+`main`, `laptop`, `wsl`, `minimal`, `netcup` (x86_64), or `orangepi5pro` (aarch64).
 
 ```sh
-# Evaluate the flake and deploy-rs checks.
-nix flake check
-
-# Build/evaluate one system without switching it.
-nix build .#nixosConfigurations.main.config.system.build.toplevel
-nix build .#nixosConfigurations.netcup.config.system.build.toplevel
-
-# Local activation (choose the local profile deliberately).
-sudo nixos-rebuild switch --flake .#main
-sudo nixos-rebuild switch --flake .#laptop
-sudo nixos-rebuild switch --flake .#wsl
-
-# The configured helper can also be used on installed systems.
-nh os switch -H main .
-
-# Remote server deployment through deploy-rs.
-nix run github:serokell/deploy-rs -- .#netcup
-nix run github:serokell/deploy-rs -- .#orangepi5pro
-nix run github:serokell/deploy-rs -- .
+nixfmt path/to/changed.nix
+# Focused evaluation, without building or activating:
+nix eval --raw --no-write-lock-file .#nixosConfigurations.netcup.config.system.build.toplevel.drvPath
+# Fleet evaluation and current-system deploy-rs check evaluation:
+nix flake check --no-build --no-write-lock-file
+# Build one system without activation or a result symlink:
+nix build --no-link --no-write-lock-file .#nixosConfigurations.netcup.config.system.build.toplevel
 ```
 
-When changing the service registry, evaluate/build both the gateway and the
-affected backend. A registry change can alter nginx, ACME, stream forwarding,
-and firewall policy even when no host configuration file changed.
+- Omit `--no-build` to run the flake's deploy-rs checks; these are not full
+  system builds. Uncached Orange Pi builds need an aarch64 builder or emulation.
+- `--all-systems` currently fails: `flake.nix` maps deploy-rs libraries including
+  `x86_64-darwin`, which the pinned nixpkgs no longer supports. Use focused host
+  evaluation above for Orange Pi; do not change inputs just to bypass this.
+- Fetching uncached inputs or updating the lockfile requires GitHub SSH access
+  for `LPbigFish/PolymarketScanner`, even while its service is disabled.
+- `.github/workflows/update.yml` only updates and commits `flake.lock`; it does
+  not run checks. Keep lockfile updates separate from unrelated changes.
 
-Format touched Nix files with `nixfmt` when available. Keep `flake.lock`
-changes intentional: update inputs only when the task calls for it, and review
-the resulting lockfile diff.
+## Activation and deployment
 
-## Safe change patterns
+Only activate when requested, after validation; target affected hosts explicitly.
 
-### Add or modify a host
+```sh
+sudo nixos-rebuild switch --flake .#main
+nh os switch -H main .  # also wrapped by: nhswitch main
+nix run github:serokell/deploy-rs -- .#netcup
+nix run github:serokell/deploy-rs -- .#orangepi5pro
+```
 
-Update `infra/hosts.nix`, add or update the matching entry in
-`modules/profiles.nix`, and add the host configuration/hardware files under
-`hosts/<name>/`. A deployed host must have `deploy = true`, `sshHostname`, and
-`sshUser`; a gateway/backend host that participates in WireGuard needs the
-appropriate `vpnAddress`. Re-run flake checks before deployment.
+- Pass `.` to `nh`: its configured default flake is
+  `/home/lpbigfish/.config/nixos`, not `/etc/nixos`.
+- Orange Pi deploys directly to LAN `192.168.18.76`, with no ProxyJump.
+  `readme.md`'s jump comment and `opi5pro` install target are stale.
+- No `system.autoUpgrade` is currently configured, despite comments in
+  `infra/hosts.nix`. Do not change `system.stateVersion` or `home.stateVersion`
+  during routine upgrades.
 
-### Add or modify an exposed service
+## Network exposure
 
-1. Implement or enable the backend service module.
-2. Add its validated declaration to `infra/services.nix`.
-3. Check that the backend binds appropriately and that the generated `wg0`
-   firewall opening is sufficient.
-4. Build/check the backend and gateway, then deploy both deliberately.
+- Public traffic goes through `netcup` (`37.120.168.146`, WG `10.100.0.1`)
+  over `wg0` to `orangepi5pro` (`10.100.0.2`).
+- For shared gateway exposure, enable the backend and declare it in
+  `infra/services.nix`. `modules/infrastructure/gateway.nix` generates nginx,
+  ACME, TCP/UDP forwarding, and public ports; `service-firewall.nix` opens
+  backend ports only on `wg0`. Do not duplicate those openings globally.
+- Check backend bind addresses and host-local firewall rules as well as the
+  registry; evaluate/build both gateway and backend before deploying either.
+- `infra/default.nix` rejects unknown service keys, invalid/duplicate ports or
+  domains, and public ports reserved for SSH/HTTP/HTTPS/WireGuard.
+  `udp.proxy = false` skips forwarding but still opens the gateway UDP port.
+- WireGuard interfaces/peers are separate from the registry:
+  `hosts/netcup/configuration.nix` and `hosts/orangepi5pro/wireguard.nix`.
+- CouchDB/Obsidian LiveSync uses backend `5984` and
+  `obsidian.lpbigfish.xyz`; preserve its long-polling proxy settings.
 
-### Change network policy
+## Secrets and boot constraints
 
-Check all three layers: host-local firewall rules, generated `wg0` rules, and
-gateway public forwarding. Avoid broad public binds or public firewall ports
-when WireGuard-only access is sufficient.
-
-### Hardware and disk changes
-
-Treat generated `hardware-configuration.nix` files and Disko definitions as
-machine-specific. Read the target device and mount layout before changing
-them; especially on `orangepi5pro`, `/boot` and the SD-card layout are part of
-the boot path.
-
-## Agent expectations
-
-- Read the relevant profile, host file, and infrastructure registry before
-  changing a server or networking behavior.
-- Prefer declarative module changes over imperative SSH edits.
-- Do not assume every imported module is enabled; follow the effective option
-  values and `enable` flags.
-- Do not silently broaden public exposure, rotate recipients, or change disk
-  layout.
-- Validate first, then deploy only the hosts affected by the change.
-- Preserve unrelated worktree changes and do not regenerate `flake.lock`
-  opportunistically.
+- SOPS defaults to `secrets/secrets.yaml`; service modules may select other files.
+  Use `sops edit` / `sops updatekeys`; keep plaintext out of the repo, Nix store,
+  and logs. Changing `.sops.yaml` recipients can lock hosts out.
+- `modules/sops/flake.nix` bind-mounts `/nix/persist/etc/ssh` at `/etc/ssh`
+  for host-key decryption; `SOPS_AGE_KEY_FILE` points to
+  `/nix/persist/var/lib/sops-nix/key.txt` and key generation is disabled.
+- Desktop OpenCode config comes from `secrets/opencode.yaml` via SOPS in the
+  main/laptop host modules; `modules/opencode.json` is only a schema stub.
+- Orange Pi boots via U-Boot/extlinux, not GRUB/systemd-boot. Its SD card holds
+  `/boot`, separately from the NVMe Disko layout in
+  `hosts/orangepi5pro/orange-disk.nix`; do not repartition it as a generic PC.

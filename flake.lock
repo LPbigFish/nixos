@@ -72,6 +72,27 @@
         "type": "github"
       }
     },
+    "eac-nix": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796668676,
+        "narHash": "sha256-vtgqyQxkGS+X3nV6FJuON2qEhSU7SLkwAp9SskKToRA=",
+        "owner": "d1shburn",
+        "repo": "eac-nix",
+        "rev": "e2edd51fffec51f2be5f058e770aa7e9e2934ce0",
+        "type": "github"
+      },
+      "original": {
+        "owner": "d1shburn",
+        "repo": "eac-nix",
+        "rev": "e2edd51fffec51f2be5f058e770aa7e9e2934ce0",
+        "type": "github"
+      }
+    },
     "flake-compat": {
       "flake": false,
       "locked": {
@@ -675,6 +696,7 @@
         "deploy-rs": "deploy-rs",
         "devkit": "devkit",
         "disko": "disko",
+        "eac-nix": "eac-nix",
         "flake-utils": "flake-utils",
         "flatpak-module": "flatpak-module",
         "grub-conf": "grub-conf",

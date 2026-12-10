@@ -62,6 +62,7 @@ in
       })
       gimp
       beeper
+      flowsurface
     ])
     ++ (with pkgs.jetbrains; [
       idea

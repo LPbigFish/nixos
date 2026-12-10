@@ -38,6 +38,30 @@ let
     ./.
   ];
 
+  mainBase = {
+    inherit system pkgs;
+
+    specialArgs = {
+      hostName = "main";
+
+      gnomeExtensions = (
+        import ./desktop/gnome-extensions.nix {
+          inherit pkgs;
+        }
+      );
+    };
+
+    modules = shared_modules ++ [
+      inputs.flatpak-module.nixosModules.flatpak
+      inputs.sops-config.nixosModules.sops_configuration
+      inputs.vicinae.nixosModules.default
+      ./gaming.nix
+      ./desktop/gnome.nix
+      ../hosts/main/configuration.nix
+      ./user-group.nix
+    ];
+  };
+
   configurations = {
     wsl = {
       inherit system pkgs;
@@ -48,20 +72,27 @@ let
       ];
       specialArgs = { };
     };
-    main = {
-      inherit system pkgs;
-      specialArgs = {
-        gnomeExtensions = (import ./desktop/gnome-extensions.nix { inherit pkgs; });
-      };
-      modules = shared_modules ++ [
+    main = mainBase // {
+      modules = mainBase.modules ++ [
         inputs.grub-conf.nixosModules.grubConfiguration
-        inputs.flatpak-module.nixosModules.flatpak
-        inputs.sops-config.nixosModules.sops_configuration
-        inputs.vicinae.nixosModules.default
-        ./gaming.nix
-        ./desktop/gnome.nix
-        ../hosts/main/configuration.nix
-        ./user-group.nix
+        inputs.eac-nix.nixosModules.update
+        ../hosts/main/secure-boot.nix
+
+        {
+          programs.eac-nix.update = {
+            enable = true;
+            flake = inputs.self.outPath;
+            configuration = "main-eac";
+            registerBootEntry = true;
+          };
+        }
+      ];
+    };
+
+    main-eac = mainBase // {
+      modules = mainBase.modules ++ [
+        inputs.eac-nix.nixosModules.default
+        ../hosts/main/eac.nix
       ];
     };
     laptop = {

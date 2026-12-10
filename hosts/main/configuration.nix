@@ -8,7 +8,6 @@
 {
 
   imports = [
-    # Include the results of the hardware scan.
     inputs.home-manager.nixosModules.default
     ./hardware-configuration.nix
     ./pipewire.nix
@@ -154,6 +153,7 @@
     nodejs
     inputs.deploy-rs.packages.${pkgs.system}.deploy-rs
     bottles
+    reboot-gaming
   ];
 
   system.stateVersion = "25.05";
